@@ -135,6 +135,186 @@ def test_rename_fails_when_an_UNRELATED_symbol_was_also_renamed() -> None:
     )
 
 
+def test_rename_allows_a_descendant_carried_by_its_renamed_ancestor() -> None:
+    """A nested definition's qn moves WITH its parent; that is not collateral.
+
+    A qualified name is a path, so renaming `helper` necessarily renames
+    `helper.inner` -- the child did not change, its parent's segment did.
+    `_hierarchy` (rename.py) walks only `overrides` edges, so a descendant is
+    never among the enumerated pairs and set equality reports it as an
+    unexpected rename, failing the contract and rolling back a correct edit.
+    Renames are not independent the way `added`/`removed` are.
+    """
+    expectation = rename_expectation(
+        [("p.pkg.util.helper", "p.pkg.util.assist")], False
+    )
+    carried = {
+        "old": "p.pkg.util.helper.inner",
+        "new": "p.pkg.util.assist.inner",
+        "path": "pkg/util.py",
+    }
+    verdict = verify(
+        expectation,
+        _delta(
+            symbols={
+                "added": [],
+                "removed": [],
+                "renamed": [*RENAMED, carried],
+                "changed": [],
+            }
+        ),
+    )
+    assert verdict.ok, (
+        f"a descendant carried by its renamed ancestor must pass, got {verdict.failures}"
+    )
+
+
+def test_waiving_symbol_counts_does_not_waive_unexpected_renames() -> None:
+    """An inline waives symbol COUNTS; that is not consent to rename.
+
+    The two properties are independent, so gating unexpected renames on
+    `symbol_count_unchanged` would let any operation that legitimately adds or
+    removes symbols also rename whatever it liked, silently.
+    """
+    expectation = Expectation(
+        operation="inline",
+        renames=(),
+        symbol_count_unchanged=False,
+    )
+    collateral = {
+        "old": "p.pkg.other.thing",
+        "new": "p.pkg.other.renamed",
+        "path": "pkg/other.py",
+    }
+    verdict = verify(
+        expectation,
+        _delta(
+            symbols={
+                "added": [],
+                "removed": [],
+                "renamed": [collateral],
+                "changed": [],
+            }
+        ),
+    )
+    assert not verdict.ok, (
+        "waiving symbol counts must not waive the unexpected-rename check"
+    )
+    assert any("p.pkg.other.thing" in f for f in verdict.failures)
+
+    waived = verify(
+        expectation._replace(no_unexpected_rename=False),
+        _delta(
+            symbols={
+                "added": [],
+                "removed": [],
+                "renamed": [collateral],
+                "changed": [],
+            }
+        ),
+    )
+    assert waived.ok, "the dedicated flag must be able to waive the check"
+
+
+def test_rename_still_rejects_a_prefix_that_is_not_an_ancestor() -> None:
+    """`helperX` merely starts with `helper`; it is a different symbol.
+
+    The boundary the ancestor rule must not overrun: matching on a bare string
+    prefix would swallow every sibling whose name extends the renamed one, so
+    the separator is load-bearing rather than cosmetic.
+    """
+    expectation = rename_expectation(
+        [("p.pkg.util.helper", "p.pkg.util.assist")], False
+    )
+    sibling = {
+        "old": "p.pkg.util.helperX",
+        "new": "p.pkg.util.assistX",
+        "path": "pkg/util.py",
+    }
+    verdict = verify(
+        expectation,
+        _delta(
+            symbols={
+                "added": [],
+                "removed": [],
+                "renamed": [*RENAMED, sibling],
+                "changed": [],
+            }
+        ),
+    )
+    assert not verdict.ok, "a non-ancestor prefix match must still fail"
+    assert any("helperX" in f for f in verdict.failures), (
+        f"the failure must name the sibling, got {verdict.failures}"
+    )
+
+
+def test_rename_rejects_a_descendant_whose_new_name_does_not_follow() -> None:
+    """The descendant must land where the ancestor rename PUTS it.
+
+    `helper.inner -> assist.other` shares the authorised ancestor prefix but
+    renames the child's own segment too, which nobody asked for. Checking only
+    that the old name is a descendant would let that through, so the new name
+    must be the ancestor substitution applied to the old one.
+    """
+    expectation = rename_expectation(
+        [("p.pkg.util.helper", "p.pkg.util.assist")], False
+    )
+    also_renamed = {
+        "old": "p.pkg.util.helper.inner",
+        "new": "p.pkg.util.assist.other",
+        "path": "pkg/util.py",
+    }
+    verdict = verify(
+        expectation,
+        _delta(
+            symbols={
+                "added": [],
+                "removed": [],
+                "renamed": [*RENAMED, also_renamed],
+                "changed": [],
+            }
+        ),
+    )
+    assert not verdict.ok, "a descendant renamed beyond the carry must fail"
+    assert any("inner" in f for f in verdict.failures), (
+        f"the failure must name the over-renamed child, got {verdict.failures}"
+    )
+
+
+def test_move_allows_methods_carried_by_their_moved_class() -> None:
+    """Moving a class relocates every method's qualified name with it.
+
+    `move_expectation` enumerates exactly one pair, so without the ancestor
+    rule the new check makes a class move unsatisfiable by construction.
+    """
+    expectation = move_expectation("p.pkg.util.Helper", "p.pkg.core.Helper")
+    verdict = verify(
+        expectation,
+        _delta(
+            symbols={
+                "added": [],
+                "removed": [],
+                "renamed": [
+                    {
+                        "old": "p.pkg.util.Helper",
+                        "new": "p.pkg.core.Helper",
+                        "path": "pkg/core.py",
+                    },
+                    {
+                        "old": "p.pkg.util.Helper.work",
+                        "new": "p.pkg.core.Helper.work",
+                        "path": "pkg/core.py",
+                    },
+                ],
+                "changed": [],
+            }
+        ),
+    )
+    assert verdict.ok, (
+        f"a method carried by its moved class must pass, got {verdict.failures}"
+    )
+
+
 def test_rename_fails_when_the_symbol_was_not_renamed() -> None:
     expectation = rename_expectation(
         [("p.pkg.util.helper", "p.pkg.util.assist")], False

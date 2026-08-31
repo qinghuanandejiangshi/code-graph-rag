@@ -38,6 +38,12 @@ class Expectation(NamedTuple):
     # Qualified names allowed to disappear (an inline, a move's old home).
     removed: tuple[str, ...] = ()
     symbol_count_unchanged: bool = True
+    # Whether renames the delta reports but this expectation never asked for
+    # fail the contract. Deliberately NOT folded into
+    # `symbol_count_unchanged`: an inline waives symbol COUNTS, and waiving a
+    # count is not consent to rename an unrelated symbol. Descendants carried
+    # by a requested rename are not "unexpected" -- see `_carried_by_ancestor`.
+    no_unexpected_rename: bool = True
     caller_count_unchanged: bool = True
     no_dangling: bool = True
     no_new_cycle: bool = True
@@ -95,6 +101,25 @@ def _site_key(site: Mapping[str, object]) -> str:
     return f"{site.get(cs.KEY_PATH)}:{site.get(cs.KEY_LINE)}"
 
 
+def _carried_by_ancestor(
+    pair: tuple[str, str], expected: Iterable[tuple[str, str]]
+) -> bool:
+    """Is this rename the mechanical consequence of an expected one?
+
+    True only when `old` is a strict descendant of an expected `old` AND `new`
+    is that expected rename applied to it. Both halves are load-bearing: the
+    separator anchor stops `helper` from swallowing the sibling `helperX`, and
+    requiring the substituted new name stops `helper.inner -> assist.other`,
+    where the child's own segment was renamed too and nobody asked for it.
+    """
+    old, new = pair
+    for expected_old, expected_new in expected:
+        prefix = expected_old + cs.SEPARATOR_DOT
+        if old.startswith(prefix) and new == expected_new + old[len(expected_old) :]:
+            return True
+    return False
+
+
 def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str]:
     failures: list[str] = []
     symbols = delta["symbols"]
@@ -106,8 +131,21 @@ def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str
     # A rename that happened as WELL leaves the operation retaining a change
     # nobody asked for, so the set must match rather than merely contain --
     # the same both-directions check `added` and `removed` already get below.
-    unexpected_renames = sorted(renamed - set(expectation.renames))
-    if expectation.symbol_count_unchanged and unexpected_renames:
+    #
+    # Set equality alone is too strong, though: unlike `added`/`removed`, whose
+    # elements are independent, a qualified name is a PATH. Renaming `helper`
+    # necessarily moves `helper.inner` to `assist.inner` -- the child's own
+    # segment did not change, its ancestor's did -- and `_hierarchy` (rename.py)
+    # walks only `overrides` edges, so no descendant is ever enumerated. Demanding
+    # verbatim equality would roll back every correct rename of a symbol that
+    # contains a nested definition, and would make a class move (whose methods
+    # all carry the class qn) unsatisfiable by construction.
+    unexpected_renames = sorted(
+        pair
+        for pair in renamed - set(expectation.renames)
+        if not _carried_by_ancestor(pair, expectation.renames)
+    )
+    if expectation.no_unexpected_rename and unexpected_renames:
         failures.append(
             cs.CONTRACT_RENAME_UNEXPECTED.format(
                 pairs=", ".join(f"{old} -> {new}" for old, new in unexpected_renames)
