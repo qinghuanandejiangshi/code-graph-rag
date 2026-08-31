@@ -213,6 +213,18 @@ class _StatefulIngestor:
     _DELTA_SKIPPED_LABELS = frozenset(
         {_FILE_LABEL, _FOLDER_LABEL, cs.NodeLabel.MODULE.value}
     )
+    # Derived from the shipped query rather than restated. `CYPHER_DELTA_
+    # DEFINITIONS` matches an ALLOWLIST of seven labels, so emulating it with
+    # the denylist above returned 11 labels production rejects (Package,
+    # Project, ExternalPackage, Resource, ...): an emulator more permissive
+    # than the query it stands in for makes every test using it weaker than
+    # the code it is evidence about.
+    #
+    # The denylist is still right for the queries that DON'T share this
+    # filter -- `CYPHER_DEAD_CODE_NODES` allows Module, and
+    # `CYPHER_DELTA_CALLERS_OF` restricts labels not at all -- so the two
+    # coexist deliberately rather than one superseding the other.
+    _DELTA_DEFINITION_LABELS = frozenset(cq._DELTA_DEFINITION_LABELS.split("|"))
 
     def _delta_node_row(self, label: str, props: PropertyDict) -> ResultRow:
         row: ResultRow = {cs.KEY_LABEL: label}
@@ -229,7 +241,7 @@ class _StatefulIngestor:
         rows: list[ResultRow] = []
         for (label, _uid), props in self.nodes.items():
             qn = _str(props.get(cs.KEY_QUALIFIED_NAME))
-            if not qn or label in self._DELTA_SKIPPED_LABELS:
+            if not qn or label not in self._DELTA_DEFINITION_LABELS:
                 continue
             if paths is not None and (
                 not qn.startswith(prefix) or props.get(cs.KEY_PATH) not in paths

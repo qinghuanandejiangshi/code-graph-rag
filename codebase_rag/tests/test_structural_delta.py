@@ -198,6 +198,78 @@ def test_signature_change_lists_every_site_with_a_verdict(
     assert site["declared_count"] == 2
 
 
+def test_the_emulator_admits_exactly_the_labels_the_shipped_query_matches() -> None:
+    """The delta tests are only evidence if the emulator is not more permissive.
+
+    `CYPHER_DELTA_DEFINITIONS` matches an allowlist of seven labels. The
+    emulator used to filter with a denylist of {File, Folder, Module}, which
+    admitted 11 labels production rejects -- Package, Project,
+    ExternalPackage, Resource and the rest. Every structural-delta test runs
+    against this emulator, so a divergence here silently weakens all of them.
+
+    Pinned against the query's own constant rather than a restated list, so
+    adding a label to `_DELTA_DEFINITION_LABELS` cannot make the two drift.
+    """
+    from codebase_rag import cypher_queries as cq
+
+    shipped = set(cq._DELTA_DEFINITION_LABELS.split("|"))
+    assert shipped, "the split must not silently yield an empty allowlist"
+
+    # A label production rejects but a {File, Folder, Module} denylist admits.
+    # Asserting on the CONSTANT would not catch a filter that reads the other
+    # list, so drive `_delta_definitions` and look at what comes back.
+    every_label = {str(label) for label in cs.NodeLabel}
+    containers = {"File", "Folder", cs.NodeLabel.MODULE.value}
+    admitted_by_a_denylist = sorted(every_label - containers - shipped)
+    assert admitted_by_a_denylist, (
+        "expected labels a denylist would wrongly admit; if this is empty the "
+        "two filters coincide and this test no longer discriminates"
+    )
+
+    store = _StatefulIngestor()
+    kept, dropped = next(iter(shipped)), admitted_by_a_denylist[0]
+    for label, name in ((kept, "kept"), (dropped, "dropped")):
+        store.nodes[(label, f"{PROJECT}.m.{name}")] = {
+            cs.KEY_QUALIFIED_NAME: f"{PROJECT}.m.{name}",
+            cs.KEY_NAME: name,
+            cs.KEY_PATH: "m.py",
+        }
+
+    rows = store._delta_definitions(f"{PROJECT}.", {"m.py"}, None)
+    labels = {str(r[cs.KEY_LABEL]) for r in rows}
+    assert kept in labels, "a real definition label must survive the filter"
+    assert dropped not in labels, (
+        f"{dropped!r} is not matched by CYPHER_DELTA_DEFINITIONS, so the "
+        "emulator must not return it either"
+    )
+
+
+def test_a_signature_emptied_of_parameters_reports_an_empty_list_not_null(
+    indexed: tuple[Path, _StatefulIngestor, GraphUpdater],
+) -> None:
+    """`()` is falsy, so `x if x else None` reports a known-empty list as null.
+
+    `positional_params` is `None` only when the parameter data is UNAVAILABLE
+    (`_definition` sets it from `isinstance(params, list)`), and `()` when the
+    function genuinely takes none. `_signature_changes` guards on
+    `old.positional_params == new.positional_params`, which distinguishes the
+    two correctly -- and then the report collapses them, so a consumer cannot
+    tell "this function now takes no arguments" from "we do not know what it
+    takes". The first is actionable at every call site; the second is not.
+    """
+    root, store, updater = indexed
+    _write(
+        root,
+        "pkg/util.py",
+        FIXTURE["pkg/util.py"].replace("def helper(a):", "def helper():"),
+    )
+    delta = _observe(root, store, updater, ["pkg/util.py"])
+
+    (change,) = delta["signature_changes"]
+    assert change["before"] == ["a"]
+    assert change["after"] == [], "a known-empty signature is [], never None"
+
+
 def test_variadic_callee_is_never_too_many(
     indexed: tuple[Path, _StatefulIngestor, GraphUpdater],
 ) -> None:

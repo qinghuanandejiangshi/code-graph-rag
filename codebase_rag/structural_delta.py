@@ -375,8 +375,18 @@ def _dangling(
                 renamed_to=new_name,
             )
         )
+    # `is None` rather than `or 0`: a real column 0 (a call at the start of a
+    # line) is falsy, so `or 0` would give it the same key as a site with no
+    # recorded position, leaving co-located rows in the graph's arbitrary
+    # order and making the report depend on more than its inputs.
     return sorted(
-        out, key=lambda d: (d["path"], d["line"] or 0, d["col"] or 0, d["caller"])
+        out,
+        key=lambda d: (
+            d["path"],
+            -1 if d["line"] is None else d["line"],
+            -1 if d["col"] is None else d["col"],
+            d["caller"],
+        ),
     )
 
 
@@ -462,7 +472,13 @@ def _site_finding(
 
 
 def _site_order(finding: ArityAtSite) -> tuple[str, int, int]:
-    return (finding["path"], finding["line"] or 0, finding["col"] or 0)
+    # See `_renamed_call_sites`: a real column 0 must not share a key with an
+    # absent position, or co-located sites keep the graph's arbitrary order.
+    return (
+        finding["path"],
+        -1 if finding["line"] is None else finding["line"],
+        -1 if finding["col"] is None else finding["col"],
+    )
 
 
 def _arity_findings(after: Snapshot, repo_root: Path | None) -> list[ArityAtSite]:
@@ -503,8 +519,19 @@ def _signature_changes(
             SignatureChange(
                 qualified_name=qn,
                 path=new.path,
-                before=list(old.positional_params) if old.positional_params else None,
-                after=list(new.positional_params) if new.positional_params else None,
+                # `is not None`, not truthiness: `()` is a KNOWN empty
+                # parameter list and must not be reported as `null`, which
+                # this field uses for "the parameter data was unavailable".
+                before=(
+                    list(old.positional_params)
+                    if old.positional_params is not None
+                    else None
+                ),
+                after=(
+                    list(new.positional_params)
+                    if new.positional_params is not None
+                    else None
+                ),
                 sites=sorted(sites, key=_site_order),
             )
         )
