@@ -102,6 +102,17 @@ def _check_symbols(expectation: Expectation, delta: StructuralDelta) -> list[str
     for pair in expectation.renames:
         if pair not in renamed:
             failures.append(cs.CONTRACT_RENAME_MISSING.format(old=pair[0], new=pair[1]))
+    # Membership in one direction only catches a rename that did NOT happen.
+    # A rename that happened as WELL leaves the operation retaining a change
+    # nobody asked for, so the set must match rather than merely contain --
+    # the same both-directions check `added` and `removed` already get below.
+    unexpected_renames = sorted(renamed - set(expectation.renames))
+    if expectation.symbol_count_unchanged and unexpected_renames:
+        failures.append(
+            cs.CONTRACT_RENAME_UNEXPECTED.format(
+                pairs=", ".join(f"{old} -> {new}" for old, new in unexpected_renames)
+            )
+        )
     unexpected_added = sorted(set(symbols["added"]) - set(expectation.added))
     unexpected_removed = sorted(set(symbols["removed"]) - set(expectation.removed))
     if expectation.symbol_count_unchanged and (unexpected_added or unexpected_removed):

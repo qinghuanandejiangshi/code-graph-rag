@@ -99,6 +99,42 @@ def test_rename_passes_when_only_the_hierarchy_was_renamed() -> None:
     ]
 
 
+def test_rename_fails_when_an_UNRELATED_symbol_was_also_renamed() -> None:
+    """Membership is not equality: extra renames must fail the contract.
+
+    `_check_symbols` asks whether each EXPECTED pair is present, which catches
+    a rename that did not happen and is blind to one that happened as well.
+    `added` and `removed` are already checked in both directions against the
+    expectation; `renamed` was checked in one. An edit that renames the
+    requested hierarchy AND collaterally renames something else therefore
+    passes, and `rename.py` keeps the unrelated change instead of rolling the
+    whole edit back -- the contract exists precisely to prevent that.
+    """
+    expectation = rename_expectation(
+        [("p.pkg.util.helper", "p.pkg.util.assist")], False
+    )
+    collateral = {
+        "old": "p.pkg.other.thing",
+        "new": "p.pkg.other.renamed",
+        "path": "pkg/other.py",
+    }
+    verdict = verify(
+        expectation,
+        _delta(
+            symbols={
+                "added": [],
+                "removed": [],
+                "renamed": [*RENAMED, collateral],
+                "changed": [],
+            }
+        ),
+    )
+    assert not verdict.ok, "an unexpected rename must not pass the contract"
+    assert any("p.pkg.other.thing" in f for f in verdict.failures), (
+        f"the failure must name the unexpected symbol, got {verdict.failures}"
+    )
+
+
 def test_rename_fails_when_the_symbol_was_not_renamed() -> None:
     expectation = rename_expectation(
         [("p.pkg.util.helper", "p.pkg.util.assist")], False
